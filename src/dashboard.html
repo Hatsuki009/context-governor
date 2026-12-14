@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Context Governor · 3740 工作记忆与省 Token 看板</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --bg-accent: radial-gradient(circle at 12% 0%, rgba(16, 185, 129, 0.10), transparent 42%),
+                   radial-gradient(circle at 90% 8%, rgba(59, 130, 246, 0.10), transparent 45%);
+      --card: rgba(255, 255, 255, 0.88);
+      --card-solid: #ffffff;
+      --border: rgba(15, 23, 42, 0.08);
+      --text: #0f172a;
+      --muted: #64748b;
+      --emerald: #059669;
+      --emerald-soft: rgba(16, 185, 129, 0.12);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.10);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --bar-bg: #e2e8f0;
+      --shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.08);
+      --radius: 16px;
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-accent: radial-gradient(circle at 15% 0%, rgba(16, 185, 129, 0.14), transparent 45%),
+                   radial-gradient(circle at 88% 10%, rgba(56, 189, 248, 0.12), transparent 45%);
+      --card: rgba(17, 24, 39, 0.82);
+      --card-solid: #111827;
+      --border: rgba(148, 163, 184, 0.14);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --bar-bg: rgba(148, 163, 184, 0.18);
+      --shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg);
+      background-image: var(--bg-accent);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 26px 20px 44px;
+    }
+
+    /* 顶栏 */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #10b981, #2563eb);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 18px;
+      box-shadow: 0 8px 20px -6px rgba(16, 185, 129, 0.55);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 19px;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 0 4px var(--emerald-soft);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.6; transform: scale(0.9); }
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      backdrop-filter: blur(8px);
+    }
+    button:hover {
+      border-color: var(--blue);
+      color: var(--blue);
+      transform: translateY(-1px);
+    }
+    button.primary {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+    button.primary:hover { opacity: 0.92; color: #fff; }
+    button.danger { color: #ef4444; }
+    button.danger:hover { border-color: #ef4444; color: #ef4444; }
+
+    /* KPI 四宫格 */
+    .grid-kpi {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 900px) {
+      .grid-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      .grid-kpi { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(12px);
+    }
+    .kpi-label {
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .kpi-val {
+      margin-top: 8px;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .kpi-val.emerald { color: var(--emerald); }
+    .kpi-val.blue { color: var(--blue); }
+    .kpi-sub {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .progress-track {
+      margin-top: 10px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bar-bg);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #10b981, #3b82f6);
+      transition: width 0.35s ease;
+    }
+
+    /* 主内容双栏 */
+    .grid-main {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 900px) {
+      .grid-main { grid-template-columns: 1fr; }
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+    .tag.green { background: var(--emerald-soft); color: var(--emerald); }
+    .tag.amber { background: var(--amber-soft); color: var(--amber); }
+
+    /* 请求压缩流水 */
+    .req-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .req-item {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card-solid);
+    }
+    .req-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .req-bars {
+      display: grid;
+      gap: 5px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 54px 1fr 72px;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .bar-rail {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bar-bg);
+      overflow: hidden;
+    }
+    .bar-orig { height: 100%; background: #94a3b8; border-radius: 999px; }
+    .bar-gov { height: 100%; background: linear-gradient(90deg, #10b981, #2563eb); border-radius: 999px; }
+
+    /* 会话卡片 */
+    .sess-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .sess-item {
+      padding: 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card-solid);
+    }
+    .sess-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .sess-summary {
+      font-size: 12.5px;
+      color: var(--muted);
+      background: var(--bg);
+      border-radius: 8px;
+      padding: 9px 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 8px 0 10px;
+      max-height: 130px;
+      overflow-y: auto;
+    }
+    .sess-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .sess-ctrl input {
+      width: 58px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+    }
+
+    /* 底部指令条 */
+    .cmd-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+    }
+    .cmd-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chip {
+      cursor: pointer;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: var(--bg);
+      font-size: 12px;
+      transition: all 0.15s;
+    }
+    .chip:hover { border-color: var(--emerald); color: var(--emerald); }
+    .empty {
+      text-align: center;
+      padding: 36px 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 12.5px;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.25);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">CG</div>
+        <div>
+          <h1>
+            Context Governor
+            <span class="pill"><span class="dot"></span><span id="statusText">在线 · 3740</span></span>
+          </h1>
+          <p id="routeInfo" class="mono">上游加载中…</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="autoBtn" onclick="toggleAuto()">自动刷新：开</button>
+        <button onclick="loadDashboard()">立即刷新</button>
+        <button id="themeBtn" onclick="toggleTheme()">切换暗色</button>
+      </div>
+    </header>
+
+    <section class="grid-kpi">
+      <div class="card">
+        <div class="kpi-label"><span>累计节省 Token</span><span class="tag green mono" id="savedPctTag">0%</span></div>
+        <div class="kpi-val emerald mono" id="savedTokens">0</div>
+        <div class="progress-track"><div class="progress-fill" id="savedBar" style="width:0%"></div></div>
+        <div class="kpi-sub mono" id="tokenCompare">原 0 → 编排后 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>已编排请求</span><span class="tag mono" id="keepRuleTag">最近 10 轮</span></div>
+        <div class="kpi-val blue mono" id="reqCount">0</div>
+        <div class="kpi-sub" id="uptimeInfo">启动时间：—</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>后台滚动摘要</span><span class="tag amber">异步零阻塞</span></div>
+        <div class="kpi-val mono" id="summaryCount">0</div>
+        <div class="kpi-sub" id="sessionCountInfo">持久化会话：0 个</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>最近首字响应 (TTFT)</span><span class="tag">KV Cache 友好</span></div>
+        <div class="kpi-val mono" id="lastTtft">—</div>
+        <div class="kpi-sub" id="lastSavedSub">等待新请求进入…</div>
+      </div>
+    </section>
+
+    <section id="clientCard" class="card" style="margin-bottom:18px;display:none;">
+      <div class="section-head" style="margin-bottom:10px;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>按客户端独立统计</h2>
+          <div id="clientTabs" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="backAllBtn" style="display:none;" onclick="selectClient('all')">← 切回全部</button>
+          <span class="kpi-sub">点击客户端卡片或按钮切换视图</span>
+        </div>
+      </div>
+      <div id="clientList" style="display:flex;flex-wrap:wrap;gap:10px;"></div>
+    </section>
+
+    <section class="grid-main">
+      <div class="card">
+        <div class="section-head">
+          <h2>最近请求压缩明细</h2>
+          <span class="kpi-sub">最多展示最近 20 轮（不落盘正文）</span>
+        </div>
+        <div id="reqList" class="req-list">
+          <div class="empty">还没有经过 3740 的请求，发一句消息立刻可见对比。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-head">
+          <h2>会话工作记忆与滚动摘要</h2>
+          <span class="kpi-sub">可实时调窗口或清空摘要</span>
+        </div>
+        <div id="sessList" class="sess-list">
+          <div class="empty">暂无持久化会话状态（超过保留轮数后自动生成滚动摘要）。</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card cmd-bar">
+      <div style="font-size:13px;font-weight:600;">聊天框 0 Token 快捷指令（点击复制）：</div>
+      <div class="cmd-chips">
+        <span class="chip mono" onclick="copyCmd('/cg status')">/cg status · 查看状态</span>
+        <span class="chip mono" onclick="copyCmd('/cg keep 8')">/cg keep 8 · 改保留轮数</span>
+        <span class="chip mono" onclick="copyCmd('/cg reset')">/cg reset · 清空滚动摘要</span>
+        <span class="chip mono" onclick="copyCmd('/m status')">/m status · 重要记忆与心境</span>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let autoRefresh = true;
+    let timer = null;
+    let activeClient = 'all';
+    let lastData = null;
+
+    function selectClient(cid) {
+      activeClient = cid || 'all';
+      if (lastData) renderDashboard(lastData);
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString('zh-CN');
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleTimeString('zh-CN', { hour12: false });
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 2000);
+    }
+
+    async function copyCmd(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制：' + text);
+      } catch {
+        showToast('指令：' + text);
+      }
+    }
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      localStorage.setItem('cg-theme', theme);
+      document.getElementById('themeBtn').textContent = theme === 'dark' ? '切换亮色' : '切换暗色';
+    }
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute('data-theme') || 'light';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    }
+    applyTheme(localStorage.getItem('cg-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+
+    function toggleAuto() {
+      autoRefresh = !autoRefresh;
+      document.getElementById('autoBtn').textContent = '自动刷新：' + (autoRefresh ? '开' : '关');
+      if (autoRefresh) loadDashboard();
+    }
+
+    async function updateKeep(sid) {
+      const input = document.getElementById('keep-' + sid);
+      const n = Number(input?.value);
+      if (!Number.isInteger(n) || n < 1 || n > 50) {
+        showToast('保留轮数需在 1 ~ 50 之间');
+        return;
+      }
+      const res = await fetch('/api/sessions/' + encodeURIComponent(sid) + '/keep', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ keepTurns: n }),
+      });
+      if (res.ok) {
+        showToast('已更新 ' + sid + ' 为最近 ' + n + ' 轮');
+        loadDashboard();
+      }
+    }
+
+    async function resetSession(sid) {
+      const res = await fetch('/api/sessions/' + encodeURIComponent(sid) + '/reset', { method: 'POST' });
+      if (res.ok) {
+        showToast('已清空会话 ' + sid + ' 滚动摘要');
+        loadDashboard();
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function loadDashboard() {
+      try {
+        const res = await fetch('/api/dashboard', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        lastData = data;
+        renderDashboard(data);
+      } catch (err) {
+        document.getElementById('statusText').textContent = '连接异常';
+      }
+    }
+
+    function renderDashboard(data) {
+      const st = data.stats || {};
+      const cfg = data.config || {};
+      const allReqs = Array.isArray(data.recentRequests) ? data.recentRequests : [];
+      const allSessions = Array.isArray(data.sessions) ? data.sessions : [];
+      const clients = Array.isArray(data.clients) ? data.clients : [];
+
+      if (activeClient !== 'all' && !clients.some((c) => c.clientId === activeClient)) {
+        activeClient = 'all';
+      }
+      const selectedClientObj = activeClient === 'all' ? null : clients.find((c) => c.clientId === activeClient) || null;
+      const reqs = activeClient === 'all' ? allReqs : allReqs.filter((r) => (r.clientId || 'generic') === activeClient);
+      const sessions = activeClient === 'all' ? allSessions : allSessions.filter((s) => (s.clientId || 'default') === activeClient);
+
+      const clientCard = document.getElementById('clientCard');
+      const clientList = document.getElementById('clientList');
+      const clientTabs = document.getElementById('clientTabs');
+      const backAllBtn = document.getElementById('backAllBtn');
+      if (clients.length) {
+        clientCard.style.display = '';
+        backAllBtn.style.display = activeClient === 'all' ? 'none' : '';
+        clientTabs.innerHTML =
+          `<button class="${activeClient === 'all' ? 'primary' : ''}" style="padding:4px 10px;font-size:12px;" onclick="selectClient('all')">全部 (${clients.length})</button>` +
+          clients.map((c) => {
+            const isAct = activeClient === c.clientId;
+            const badge = c.mode === 'mcp' ? 'MCP' : `${c.requests}次`;
+            return `<button class="${isAct ? 'primary' : ''}" style="padding:4px 10px;font-size:12px;" onclick="selectClient('${escapeHtml(c.clientId)}')">${escapeHtml(c.clientId)} · ${badge}</button>`;
+          }).join('');
+
+        clientList.innerHTML = clients.map((c) => {
+          const isAct = activeClient === c.clientId;
+          const borderStyle = isAct ? 'border:1.5px solid var(--blue);box-shadow:0 0 0 2px var(--blue-soft);' : 'border:1px solid var(--border);';
+          if (c.mode === 'mcp') {
+            return `
+              <div onclick="selectClient('${escapeHtml(c.clientId)}')" style="cursor:pointer;padding:10px 12px;border-radius:10px;${borderStyle}background:var(--card-solid);min-width:210px;flex:1 1 220px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong class="mono">${escapeHtml(c.clientId)}</strong>
+                  <span class="tag mono">MCP 工作记忆</span>
+                </div>
+                <div class="kpi-sub mono" style="margin-top:6px;">
+                  ${c.sessionsCount} 会话 · 存档 ${c.checkpoints || 0} 次 · 恢复 ${c.resumes || 0} 次
+                </div>
+              </div>
+            `;
+          }
+          const pctCls = Number(c.totalSavedTokens) < 0 ? 'amber' : 'green';
+          const pctText = Number(c.totalSavedTokens) < 0 ? `${c.avgSavedPct}%` : `省 ${c.avgSavedPct}%`;
+          return `
+            <div onclick="selectClient('${escapeHtml(c.clientId)}')" style="cursor:pointer;padding:10px 12px;border-radius:10px;${borderStyle}background:var(--card-solid);min-width:210px;flex:1 1 220px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong class="mono">${escapeHtml(c.clientId)}</strong>
+                <span class="tag ${pctCls} mono">${pctText}</span>
+              </div>
+              <div class="kpi-sub mono" style="margin-top:6px;">
+                ${c.sessionsCount} 会话 · ${fmtNum(c.requests)} 次 · 净省 ${fmtNum(c.totalSavedTokens)} tok
+              </div>
+            </div>
+          `;
+        }).join('');
+      } else {
+        clientCard.style.display = 'none';
+      }
+
+      document.getElementById('statusText').textContent = '在线 · :' + (cfg.port || 3740);
+      document.getElementById('routeInfo').textContent =
+        (activeClient === 'all' ? '' : '[当前视图: ' + activeClient + ']  ·  ') +
+        '上游 ' + (cfg.upstream || '—') + '  ·  预算 ≤ ' + fmtNum(cfg.maxRecentTokens) + ' tokens' +
+        (cfg.organUrl ? '  ·  memory-core ' + cfg.organUrl : '  ·  由下游记忆反代负责记忆注入');
+
+      const viewStats = selectedClientObj || st;
+      const pct = Number(viewStats.avgSavedPct || 0);
+      const netSaved = Number(viewStats.totalSavedTokens || 0);
+      const savedEl = document.getElementById('savedTokens');
+      const pctTag = document.getElementById('savedPctTag');
+      if (selectedClientObj && selectedClientObj.mode === 'mcp') {
+        savedEl.textContent = fmtNum(selectedClientObj.checkpoints || 0) + ' 卡';
+        savedEl.style.color = 'var(--blue)';
+        pctTag.className = 'tag mono';
+        pctTag.textContent = 'MCP 通道';
+        document.getElementById('savedBar').style.width = '100%';
+        document.getElementById('tokenCompare').textContent =
+          '反重力走官方通道，此处统计工作记忆卡存档/恢复次数';
+      } else {
+        if (netSaved < 0) {
+          savedEl.textContent = fmtNum(netSaved);
+          savedEl.style.color = 'var(--amber)';
+          pctTag.className = 'tag amber mono';
+          pctTag.textContent = pct.toFixed(1) + '%';
+        } else {
+          savedEl.textContent = fmtNum(netSaved);
+          savedEl.style.color = '';
+          pctTag.className = 'tag green mono';
+          pctTag.textContent = '省 ' + pct.toFixed(1) + '%';
+        }
+        document.getElementById('savedBar').style.width = Math.min(100, Math.max(0, pct)) + '%';
+        document.getElementById('tokenCompare').textContent =
+          '原 ' + fmtNum(viewStats.totalOriginalTokens) + ' → 编排后 ' + fmtNum(viewStats.totalGovernedTokens);
+      }
+
+      document.getElementById('reqCount').textContent = fmtNum(viewStats.requests);
+      document.getElementById('keepRuleTag').textContent = '最近 ' + (cfg.keepTurns || 10) + ' 轮';
+      document.getElementById('uptimeInfo').textContent = '启动于 ' + fmtTime(st.startedAt);
+
+      document.getElementById('summaryCount').textContent = fmtNum(viewStats.summariesTriggered);
+      document.getElementById('sessionCountInfo').textContent =
+        (activeClient === 'all' ? '全部会话：' : activeClient + ' 会话：') + sessions.length + ' 个';
+
+      if (reqs.length) {
+        const latest = reqs[0];
+        const latestSaved = Number(latest.savedTokens ?? (latest.originalTokens - latest.governedTokens));
+        document.getElementById('lastTtft').textContent = fmtNum(latest.ttftMs) + ' ms';
+        document.getElementById('lastSavedSub').textContent =
+          latestSaved < 0
+            ? '最近一轮净增 +' + fmtNum(Math.abs(latestSaved)) + ' tokens（' + latest.savedPct + '%）'
+            : '最近一轮省 ' + latest.savedPct + '%（折叠 ' + latest.droppedCount + ' 条旧消息）';
+      } else {
+        document.getElementById('lastTtft').textContent = '—';
+        document.getElementById('lastSavedSub').textContent =
+          selectedClientObj?.mode === 'mcp' ? 'MCP 客户端不经 3740 HTTP 代理' : '当前视图暂无代理请求';
+      }
+
+      const reqEl = document.getElementById('reqList');
+      if (!reqs.length) {
+        reqEl.innerHTML = selectedClientObj?.mode === 'mcp'
+          ? '<div class="empty">反重力通过 MCP（出口 B）读写工作记忆卡，模型流量不经过 3740 代理；请在右侧查看工作记忆卡。</div>'
+          : '<div class="empty">当前视图还没有经过 3740 的请求，发一句消息立刻可见对比。</div>';
+      } else {
+        reqEl.innerHTML = reqs.map((r) => {
+          const maxTok = Math.max(1, r.originalTokens, r.governedTokens);
+          const wOrig = Math.round((r.originalTokens / maxTok) * 100);
+          const wGov = Math.round((r.governedTokens / maxTok) * 100);
+          const delta = Number(r.savedTokens ?? (r.originalTokens - r.governedTokens));
+          const deltaBadge = delta < 0
+            ? `<span class="tag amber mono">增 +${fmtNum(Math.abs(delta))} (${r.savedPct}%)</span>`
+            : `<span class="tag green mono">省 ${r.savedPct}%</span>`;
+          const govColor = delta < 0 ? 'var(--amber)' : 'var(--emerald)';
+          return `
+            <div class="req-item">
+              <div class="req-top">
+                <span class="mono"><span class="tag">${escapeHtml(r.clientId || 'generic')}</span> <strong>${escapeHtml(r.sessionId)}</strong>${r.label ? ' · ' + escapeHtml(r.label) : ''} · ${fmtTime(r.at)}</span>
+                <span>
+                  ${r.prunedTools > 0 ? '<span class="tag">瘦身 ' + r.prunedTools + ' 工具</span> ' : ''}
+                  ${r.hasSummary ? '<span class="tag amber">含摘要</span> ' : ''}
+                  ${deltaBadge}
+                  <span class="tag mono">${r.ttftMs}ms</span>
+                </span>
+              </div>
+              <div class="req-bars">
+                <div class="bar-row">
+                  <span>原始</span>
+                  <div class="bar-rail"><div class="bar-orig" style="width:${wOrig}%"></div></div>
+                  <span class="mono" style="text-align:right">${fmtNum(r.originalTokens)}</span>
+                </div>
+                <div class="bar-row">
+                  <span>编排后</span>
+                  <div class="bar-rail"><div class="bar-gov" style="width:${wGov}%"></div></div>
+                  <span class="mono" style="text-align:right;color:${govColor}">${fmtNum(r.governedTokens)}</span>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const sessEl = document.getElementById('sessList');
+      if (!sessions.length) {
+        sessEl.innerHTML = '<div class="empty">当前视图暂无持久化会话状态。</div>';
+      } else {
+        sessEl.innerHTML = sessions.map((s) => {
+          const ls = s.liveStats;
+          const liveBadge = ls
+            ? `<span class="tag ${ls.totalSavedTokens < 0 ? 'amber' : 'green'} mono">${ls.requests}次 · ${ls.totalSavedTokens < 0 ? ls.avgSavedPct + '%' : '省 ' + ls.avgSavedPct + '%'} (${fmtNum(ls.totalSavedTokens)})</span>`
+            : '';
+          const mcpBadge = s.mcpStats || s.checkpoint
+            ? `<span class="tag mono">存档 ${s.mcpStats?.checkpoints || (s.checkpoint ? 1 : 0)} · 恢复 ${s.mcpStats?.resumes || 0}</span>`
+            : '';
+          let bodyText = s.rollingSummary || '';
+          if (s.checkpoint) {
+            const cp = s.checkpoint;
+            const cpLines = [];
+            if (cp.goal) cpLines.push('🎯 目标：' + cp.goal);
+            if (cp.progress) cpLines.push('📌 进展：' + cp.progress);
+            if (Array.isArray(cp.nextSteps) && cp.nextSteps.length) cpLines.push('➡️ 下一步：' + cp.nextSteps.join(' → '));
+            bodyText = cpLines.join('\n') + (bodyText ? '\n\n' + bodyText : '');
+          }
+          if (!bodyText) bodyText = '（尚未生成滚动摘要或工作记忆卡）';
+          return `
+          <div class="sess-item">
+            <div class="sess-head">
+              <span class="mono"><span class="tag">${escapeHtml(s.clientId || 'default')}</span> <strong>${escapeHtml(s.sessionId)}</strong>${s.label ? ' · ' + escapeHtml(s.label) : ''}</span>
+              <span class="kpi-sub mono">${liveBadge} ${mcpBadge} 已折叠 ${s.summarizedCount || 0} 条 · ${fmtTime(ls?.lastAt || s.updatedAt)}</span>
+            </div>
+            <div class="sess-summary" style="white-space:pre-wrap;">${escapeHtml(bodyText)}</div>
+            <div class="sess-ctrl">
+              <span>保留轮数：</span>
+              <input id="keep-${escapeHtml(s.sessionId)}" type="number" min="1" max="50" value="${s.keepTurnsOverride || cfg.keepTurns || 10}" />
+              <button class="primary" onclick="updateKeep('${escapeHtml(s.sessionId)}')">保存</button>
+              <button class="danger" onclick="resetSession('${escapeHtml(s.sessionId)}')">清空摘要</button>
+            </div>
+          </div>
+        `;
+        }).join('');
+      }
+    }
+
+    loadDashboard();
+    timer = setInterval(() => { if (autoRefresh) loadDashboard(); }, 3000);
+  </script>
+</body>
+</html>
