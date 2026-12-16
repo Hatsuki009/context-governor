@@ -2,12 +2,23 @@
   "name": "context-governor",
   "version": "0.2.0",
   "type": "module",
-  "private": true,
+  "license": "MIT",
   "description": "独立工作记忆与上下文窗口编排代理：静态前缀锁死吃满 KV Cache、滑动短窗折叠、工具输出去噪去重、三级硬预算兜底，仅通过公开协议 /api/v1/organ/* 对接 memory-core。",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hatsuki009/context-governor.git"
+  },
   "bin": {
     "context-governor": "./bin/context-governor.mjs",
     "context-governor-mcp": "./bin/context-governor-mcp.mjs"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "ui/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node bin/context-governor.mjs",
     "mcp": "node bin/context-governor-mcp.mjs",
