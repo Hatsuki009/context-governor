@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fetchAssembledRequest } from '../src/assemble-client.mjs';
 import { applyAssembledRequest, countUserTurns } from '../src/window.mjs';
 
-// 此夹具与 fishmem/test/organ-contract-golden.test.mjs 必须保持一致。
+// 此夹具与 memorycore/test/organ-contract-golden.test.mjs 必须保持一致。
 const GOLDEN_META = {
   ok: true,
   apiVersion: '1.0',

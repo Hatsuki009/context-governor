@@ -681,7 +681,7 @@ export function createGovernorProxy(opts) {
       scoped.sessionId
       || req.headers['x-cg-session-id']
       || req.headers['x-cg-session']
-      || req.headers['x-fishmem-session']
+      || req.headers['x-memorycore-session']
       || req.headers['x-memorycore-session']
       || req.headers['x-session-id']
       || req.headers['x-conversation-id']
@@ -914,8 +914,8 @@ export function createGovernorProxy(opts) {
     }
 
     const suppliedSessions = ['x-session-id', 'x-cg-session-id', 'x-cg-session', 'x-modelhub-session',
-      'x-memorycore-session', 'x-fishmem-session'].map(name => req.headers[name]).filter(v => v !== undefined);
-    const roles = [req.headers['x-memorycore-persona'], req.headers['x-fishmem-persona']].filter(v => v !== undefined);
+      'x-memorycore-session', 'x-memorycore-session'].map(name => req.headers[name]).filter(v => v !== undefined);
+    const roles = [req.headers['x-memorycore-persona'], req.headers['x-memorycore-persona']].filter(v => v !== undefined);
     if (new Set(suppliedSessions).size > 1 || suppliedSessions.some(v => !v || /,/.test(v))
         || new Set(roles).size > 1 || roles.some(v => !/^[a-z0-9][a-z0-9_-]{0,39}$/i.test(String(v)))) {
       sendJson(res, 400, { ok: false, error: 'Invalid or conflicting session/persona headers' });

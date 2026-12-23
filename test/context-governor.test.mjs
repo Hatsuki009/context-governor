@@ -487,7 +487,7 @@ test('createGovernorProxy: 多客户端与多会话自动指纹隔离，省 Toke
   const buildDshSession = (firstMsg, turns, reminder) => {
     const msgs = [
       { role: 'system', content: 'DSH 固定系统前缀' },
-      { role: 'user', content: '## MCP 服务器（按需加载）\n- fishmem' },
+      { role: 'user', content: '## MCP 服务器（按需加载）\n- memorycore' },
       { role: 'user', content: firstMsg },
       { role: 'user', content: '<system-reminder>initial cwd</system-reminder>' },
       { role: 'user', content: 'Time sampled while preparing turn 1, step 1: 2026-12-09T09:00:00+08:00' },
