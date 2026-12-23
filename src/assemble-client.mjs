@@ -5,7 +5,7 @@
 // 失败一律降级返回 { ok: false, degraded: true, reason }，绝不抛异常；
 // 调用方必须记录告警，且绝不允许静默回退到独立滚动摘要。
 
-export const DEFAULT_ASSEMBLE_URL = 'http://127.0.0.1:3739/api/v1/organ/assemble_request';
+export const DEFAULT_ASSEMBLE_URL = 'http://127.0.0.1:3737/api/v1/organ/assemble_request';
 export const DEFAULT_FIDELITY_BUDGET = 'balanced';
 export const DEFAULT_ASSEMBLE_TIMEOUT_MS = 800;
 
@@ -45,6 +45,7 @@ export function normalizeDecisions(raw, maxItems = 6, maxChars = 160) {
  * @param {{
  *   assembleUrl?: string,
  *   sessionId: string,
+ *   personaId?: string,
  *   turn: number,
  *   fidelityBudget?: string,
  *   timeoutMs?: number,
@@ -92,6 +93,7 @@ export async function fetchAssembledRequest(opts) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         session_id: sessionId,
+        ...(opts.personaId ? { personaId: opts.personaId } : {}),
         turn,
         fidelity_budget: fidelityBudget,
       }),

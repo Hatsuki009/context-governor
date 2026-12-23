@@ -169,52 +169,43 @@ function lastUserIndex(messages) {
 }
 
 /**
- * 把字符串截断到不超过 maxTokens（按 estimateContentTokens 口径）。
- * @param {string} text
- * @param {number} maxTokens
- * @returns {string}
+ * 短窗与两次硬预算共用保护规则。按对象身份识别调用方约束，
+ * 仅允许撤销由本次编排明确标识的可选注入块。
+ * @param {Array<Record<string, any>>} body
+ * @param {Array<Array<Record<string, any>>>} units
+ * @param {Record<string, any>} [optionalSystem]
  */
-function truncateStringToTokens(text, maxTokens) {
-  const src = String(text ?? '');
-  if (maxTokens <= 0) return '';
-  if (estimateContentTokens(src) <= maxTokens) return src;
-  let lo = 0;
-  let hi = src.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateContentTokens(src.slice(0, mid)) <= maxTokens) lo = mid;
-    else hi = mid - 1;
-  }
-  return src.slice(0, lo);
-}
+function protectedMessages(body, units, optionalSystem) {
+  const current = lastUserIndex(body);
+  const pinned = new Set(body.filter((m) =>
+    (m?.role === 'system' || m?.role === 'developer') && m !== optionalSystem));
+  if (current >= 0) pinned.add(body[current]);
 
-/**
- * 把任意消息 content 截断到不超过 maxTokens（极端预算兜底用）。
- * @param {any} content
- * @param {number} maxTokens
- * @returns {any}
- */
-function truncateContentToTokens(content, maxTokens) {
-  if (typeof content === 'string') return truncateStringToTokens(content, maxTokens);
-  if (Array.isArray(content)) {
-    const text = extractText(content);
-    if (estimateContentTokens(text) <= maxTokens) return content;
-    return [{ type: 'text', text: truncateStringToTokens(text, maxTokens) }];
+  // 并行调用缺任一结果，或本轮仍在等待模型消费工具结果时，整组保留原文。
+  let awaitingAnswer = true;
+  for (let i = units.length - 1; i >= 0; i--) {
+    const unit = units[i];
+    const first = unit[0];
+    if (first === body[current] || (first?.role === 'assistant' && !first.tool_calls?.length)) {
+      awaitingAnswer = false;
+    }
+    if (first?.role !== 'assistant' || !Array.isArray(first.tool_calls) || !first.tool_calls.length) continue;
+    const results = new Set(unit.slice(1).map(m => m.tool_call_id));
+    if (awaitingAnswer || first.tool_calls.some(call => !results.has(call?.id))) {
+      for (const message of unit) pinned.add(message);
+    }
   }
-  if (content == null) return content;
-  const text = typeof content === 'object' ? JSON.stringify(content) : String(content);
-  return truncateStringToTokens(text, maxTokens);
+  return pinned;
 }
 
 /**
  * 把动态后置块插到最后一条真实 user 消息之前（缓存友好注入位）。
  * @param {Array<Record<string, any>>} messages
- * @param {string} dynamicText
+ * @param {Record<string, any>} dynamicMsg
  * @returns {Array<Record<string, any>>}
  */
-function insertDynamicBeforeLastUser(messages, dynamicText) {
+function insertDynamicBeforeLastUser(messages, dynamicMsg) {
   const idx = lastUserIndex(messages);
-  const dynamicMsg = { role: 'system', content: dynamicText };
   if (idx >= 0) {
     return [...messages.slice(0, idx), dynamicMsg, ...messages.slice(idx)];
   }
@@ -224,11 +215,11 @@ function insertDynamicBeforeLastUser(messages, dynamicText) {
 /**
  * 全局硬 Token 预算三级兜底：
  *   l1 压缩旧工具 → l2 瘦身当轮超长工具 → l3 缩减保留轮数（最少保留最近 1 轮）；
- *   仍超限时进入 emergency（丢弃动态块、硬压缩工具、只保留最近 1 轮、必要时截断）。
+ *   仍超限时移除可选内容，必需消息超限则完整透传并标记 required-overflow。
  * 开头 `protectedPrefixCount` 条消息字节级不动，确保静态前缀与 assemble 稳定前缀不被污染。
  *
  * @param {Array<Record<string, any>>} messages
- * @param {{ maxTotalTokens?: number, protectedPrefixCount?: number }} [opts]
+ * @param {{ maxTotalTokens?: number, protectedPrefixCount?: number, optionalSystem?: Record<string, any> }} [opts]
  * @returns {{
  *   messages: Array<Record<string, any>>,
  *   dropped: Array<Record<string, any>>,
@@ -277,6 +268,8 @@ export function enforceHardTokenBudget(messages, opts = {}) {
     };
   }
 
+  const pinned = protectedMessages(body, groupAtomicUnits(body), opts.optionalSystem);
+
   /** @param {string} level */
   const pushLevel = (level) => {
     budgetLevel = level;
@@ -296,7 +289,7 @@ export function enforceHardTokenBudget(messages, opts = {}) {
     const to = Math.max(from, Math.min(endIdx, body.length));
     for (let i = from; i < to; i += 1) {
       const m = body[i];
-      if (!m || m.role !== 'tool') continue;
+      if (!m || m.role !== 'tool' || pinned.has(m)) continue;
       const text = toolContentToText(m.content);
       if (!text || text.length <= maxChars) continue;
       const pruned = compressLongOutput(text, {
@@ -328,7 +321,7 @@ export function enforceHardTokenBudget(messages, opts = {}) {
   }
 
   // l1：压缩旧工具（最后一条 user 之前的工具输出）
-  let lastUserIdx = lastUserIndex(body);
+  const lastUserIdx = lastUserIndex(body);
   if (compressToolRange(0, lastUserIdx < 0 ? body.length : lastUserIdx, 600) > 0) pushLevel('l1');
   if (total() <= maxTotalTokens) return finish();
 
@@ -336,66 +329,42 @@ export function enforceHardTokenBudget(messages, opts = {}) {
   if (compressToolRange(lastUserIdx < 0 ? 0 : lastUserIdx, body.length, 800) > 0) pushLevel('l2');
   if (total() <= maxTotalTokens) return finish();
 
-  // l3：缩减保留轮数，最少保留最近 1 轮（按原子组整体丢弃，绝不拆散工具链）
-  let units = groupAtomicUnits(body);
-  let userTurns = units.reduce((n, unit) => n + (unit.some((m) => m?.role === 'user') ? 1 : 0), 0);
-  let reduced = false;
-  while (userTurns > 1 && total() > maxTotalTokens) {
-    const removedUnit = units.shift();
-    if (!removedUnit) break;
-    dropped.push(...removedUnit);
-    if (removedUnit.some((m) => m?.role === 'user')) userTurns -= 1;
-    reduced = true;
-    body = units.flat();
-  }
-  if (reduced) pushLevel('l3');
-  if (total() <= maxTotalTokens) return finish();
-
-  // emergency 1：丢弃非前缀动态 system 块（滚动摘要 / 召回块）
-  for (let i = body.length - 1; i >= 0 && total() > maxTotalTokens; i -= 1) {
-    if (body[i]?.role === 'system') {
-      dropped.push(body[i]);
-      body.splice(i, 1);
+  // l3：按原子组释放历史，真实 user 之后的元数据不算新轮次。
+  let remaining = total();
+  const retained = [];
+  for (const unit of groupAtomicUnits(body.slice(0, Math.max(0, lastUserIdx)))) {
+    if (remaining > maxTotalTokens && !unit.some(m => pinned.has(m))) {
+      dropped.push(...unit);
+      remaining -= estimateMessagesTokens(unit);
+    } else {
+      retained.push(...unit);
     }
   }
-  if (total() <= maxTotalTokens) {
-    pushLevel('emergency');
-    return finish();
+  if (dropped.length) {
+    pushLevel('l3');
+    body = retained.concat(body.slice(lastUserIdx));
   }
+  if (total() <= maxTotalTokens) return finish();
 
-  // emergency 2：硬压缩所有工具输出
-  compressToolRange(0, body.length, 240);
-  if (total() <= maxTotalTokens) {
-    pushLevel('emergency');
-    return finish();
-  }
-
-  // emergency 3：只保留最近 1 轮（从最后一条真实 user 到末尾），再按原子组从尾部丢弃
-  lastUserIdx = lastUserIndex(body);
-  if (lastUserIdx > 0) {
-    dropped.push(...body.slice(0, lastUserIdx));
-    body = body.slice(lastUserIdx);
-  }
-  const latestUnits = groupAtomicUnits(body);
-  while (latestUnits.length > 1 && total() > maxTotalTokens) {
-    const removedUnit = latestUnits.pop();
-    if (!removedUnit) break;
-    dropped.push(...removedUnit);
-  }
-  body = latestUnits.flat();
-  if (total() <= maxTotalTokens) {
-    pushLevel('emergency');
-    return finish();
-  }
-
-  // emergency 4：截断最近一条 user 内容以适配剩余预算（静态前缀仍不动）
-  const idx = lastUserIndex(body);
-  if (idx >= 0) {
-    const othersTokens = estimateMessagesTokens(body) - estimateMessagesTokens([body[idx]]);
-    const avail = maxTotalTokens - prefixTokens - othersTokens - 4;
-    body[idx] = { ...body[idx], content: truncateContentToTokens(body[idx].content, Math.max(0, avail)) };
-  }
   pushLevel('emergency');
+  if (opts.optionalSystem && body.includes(opts.optionalSystem)) {
+    dropped.push(opts.optionalSystem);
+    body = body.filter(m => m !== opts.optionalSystem);
+  }
+  if (total() > maxTotalTokens) compressToolRange(0, body.length, 240);
+  if (total() > maxTotalTokens) {
+    const units = groupAtomicUnits(body);
+    remaining = total();
+    for (let i = units.length - 1; i >= 0 && remaining > maxTotalTokens; i--) {
+      const unit = units[i];
+      if (unit.some(m => pinned.has(m))) continue;
+      dropped.push(...unit);
+      remaining -= estimateMessagesTokens(unit);
+      units[i] = [];
+    }
+    body = units.flat();
+  }
+  if (total() > maxTotalTokens) pushLevel('required-overflow');
   return finish();
 }
 
@@ -459,28 +428,29 @@ export function governMessages(messages, opts = {}) {
 
   // 2. 从末尾往前挑选保留的原子组：最多 keepTurns 个 user 轮次，且超 maxRecentTokens 时停止（至少保留最新 1 轮）
   const units = groupAtomicUnits(body);
-  /** @type {Array<Array<Record<string, any>>>} */
-  const keptUnits = [];
+  const pinned = protectedMessages(body, units);
   let userTurns = 0;
   let recentTokens = 0;
-
-  for (let i = units.length - 1; i >= 0; i -= 1) {
+  let start = units.length;
+  for (let i = units.length - 1; i >= 0; i--) {
     const unit = units[i];
     const unitTokens = estimateMessagesTokens(unit);
-    const hasUser = unit.some((m) => m?.role === 'user');
-    const mustKeep = keptUnits.length === 0 || userTurns === 0;
-    if (!mustKeep) {
+    const hasUser = unit.some(m => m?.role === 'user' && stripSystemReminders(extractText(m.content)));
+    if (userTurns > 0) {
       if (hasUser && userTurns >= keepTurns) break;
       if (recentTokens + unitTokens > maxRecentTokens) break;
     }
-    keptUnits.unshift(unit);
+    start = i;
     recentTokens += unitTokens;
-    if (hasUser) userTurns += 1;
+    if (hasUser) userTurns++;
   }
 
-  const droppedUnits = units.slice(0, units.length - keptUnits.length);
-  const dropped = droppedUnits.flat();
-  const keptRaw = keptUnits.flat();
+  const dropped = [];
+  const keptRaw = [];
+  for (const [index, unit] of units.entries()) {
+    if (index < start && !unit.some(m => pinned.has(m))) dropped.push(...unit);
+    else keptRaw.push(...unit);
+  }
 
   // 2.5 旧轮超大 tool 输出自动瘦身（保留最近 keepFullToolTurns 个 user 轮次内的 tool 原文）
   let prunedTools = 0;
@@ -490,11 +460,11 @@ export function governMessages(messages, opts = {}) {
   for (let i = keptRaw.length - 1; i >= 0; i -= 1) {
     const m = keptRaw[i];
     if (m?.role === 'user') {
-      seenUserFromEnd += 1;
+      if (stripSystemReminders(extractText(m.content))) seenUserFromEnd += 1;
       kept[i] = m;
       continue;
     }
-    if (m?.role === 'tool' && seenUserFromEnd >= keepFullToolTurns && typeof m.content === 'string') {
+    if (m?.role === 'tool' && !pinned.has(m) && seenUserFromEnd >= keepFullToolTurns && typeof m.content === 'string') {
       const txt = m.content;
       if (txt.length > maxOldToolChars) {
         const head = txt.slice(0, 260);
@@ -514,7 +484,7 @@ export function governMessages(messages, opts = {}) {
   // 2.6 工具输出智能去噪与去重：剥离 ANSI、折叠连续重复行、折叠完全相同的历史 tool 内容
   let sanitizedTools = 0;
   kept = kept.map((m) => {
-    if (m?.role === 'tool') {
+    if (m?.role === 'tool' && !pinned.has(m)) {
       const text = toolContentToText(m.content);
       const cleaned = collapseRepeatedLines(stripAnsiCodes(text));
       if (cleaned !== text) {
@@ -524,7 +494,7 @@ export function governMessages(messages, opts = {}) {
     }
     return m;
   });
-  const foldedTools = foldDuplicateToolContents(kept);
+  const foldedTools = foldDuplicateToolContents(kept, { protectedMessages: pinned });
   kept = foldedTools.messages;
   const dedupedTools = foldedTools.folded;
 
@@ -542,16 +512,18 @@ export function governMessages(messages, opts = {}) {
   const dynamicText = dynamicParts.join('\n\n').trim();
 
   /** @type {Array<Record<string, any>>} */
+  const optionalSystem = dynamicText ? { role: 'system', content: dynamicText } : undefined;
   let finalBody = kept;
-  if (dynamicText) {
+  if (optionalSystem) {
     // 动态上下文紧贴最后一条真实 user 消息之前，绝不污染静态前缀
-    finalBody = insertDynamicBeforeLastUser(kept, dynamicText);
+    finalBody = insertDynamicBeforeLastUser(kept, optionalSystem);
   }
 
   // 4. 全局硬 Token 预算三级兜底：压缩旧工具 → 瘦身当轮超长工具 → 缩减保留轮数（最少最近 1 轮）
   const enforced = enforceHardTokenBudget([...staticPrefix, ...finalBody], {
     maxTotalTokens,
     protectedPrefixCount: staticPrefix.length,
+    optionalSystem,
   });
   const outMessages = enforced.messages;
   const allDropped = [...dropped, ...enforced.dropped];

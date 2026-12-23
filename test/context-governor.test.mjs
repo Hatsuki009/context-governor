@@ -1498,6 +1498,106 @@ function makeToolHeavyConversation(turns) {
   return msgs;
 }
 
+test('Task 3: 36K 单轮指令穿过 DSH 元数据、短窗和二次预算，23 个工具完整透传', async (t) => {
+  const system = { role: 'system', content: 'Follow the tool contract.'.padEnd(5129, 's') };
+  const rows = Array.from({ length: 50 }, (_, seq) =>
+    JSON.stringify({ seq, site: ['NORTH', 'SOUTH', 'EAST', 'WEST'][seq % 4], value: (seq * 7 + 3) % 97 }));
+  const ending = '\nReturn rowCount, firstValue, lastValue.';
+  const task = {
+    role: 'user',
+    content: ['Use pwsh once to verify synthetic_telemetry.jsonl against these 50 rows:', ...rows]
+      .join('\n').padEnd(123257 - ending.length, 'x') + ending,
+  };
+  const messages = [
+    system, task,
+    { role: 'user', content: '<system-reminder>Current runtime context: local</system-reminder>' },
+    { role: 'user', content: 'Time sampled while preparing turn 1, step 1: 2026-12-18T08:40:00+08:00' },
+  ];
+  const tools = Array.from({ length: 23 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: i === 0 ? 'pwsh' : 'tool_' + i,
+      parameters: { type: 'object', properties: { command: { type: 'string' } } },
+    },
+  }));
+  assert.equal(estimateMessagesTokens(messages), 36004);
+  const original = structuredClone({ messages, tools });
+  for (const options of [
+    { keepTurns: 1, maxTotalTokens: 50000 },
+    { maxRecentTokens: 50000, maxTotalTokens: 32000 },
+    { maxTotalTokens: 32000 },
+  ]) {
+    const result = governMessages(messages, options);
+    assert.ok(result.messages.includes(task));
+    assert.ok(!result.dropped.includes(task));
+    assert.deepEqual(result.messages.slice(0, 2), original.messages.slice(0, 2));
+    assert.equal(result.budgetSatisfied, options.maxTotalTokens === 50000);
+  }
+
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-task3-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  let forwarded;
+  const mock = http.createServer(async (req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url.endsWith('/assemble_request')) {
+      res.end(JSON.stringify({
+        ok: true, trace_id: 'offline', cache_breakpoint_at: 1, decisions: [],
+        stable_prefix: { content: 'P'.repeat(1725) }, mutable_suffix: { content: 'local' },
+      }));
+    } else if (req.url.endsWith('/chat/completions')) {
+      forwarded = JSON.parse(raw);
+      res.end(JSON.stringify({ choices: [] }));
+    } else {
+      res.end(JSON.stringify({ ok: true, items: [], trace: { savedTokens: 0 } }));
+    }
+  });
+  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mock.close(resolve)));
+  const base = 'http://127.0.0.1:' + mock.address().port;
+  const proxy = createGovernorProxy({
+    port: 0, stateDir, upstream: base + '/v1', organUrl: base,
+    assembleUrl: base + '/api/v1/organ/assemble_request', maxTotalTokens: 32000,
+  });
+  const { url } = await proxy.start();
+  t.after(() => proxy.stop());
+  const response = await fetch(url + '/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'offline', messages, tools }),
+  });
+  await response.text();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-cg-assemble'), 'ok');
+  assert.equal(response.headers.get('x-cg-budget-level'), 'required-overflow');
+  assert.equal(response.headers.get('x-cg-budget-satisfied'), '0');
+  assert.deepEqual(forwarded.messages.slice(1, 3), original.messages.slice(0, 2));
+  assert.deepEqual(forwarded.tools, original.tools);
+});
+
+test('硬预算超限保留系统约束、真实多段输入、并行未闭合调用及待消费结果', () => {
+  const task = { role: 'user', content: [{ type: 'text', text: 'Read both files.'.repeat(500) }] };
+  const constraint = { role: 'system', content: 'Read only.' };
+  const calls = {
+    role: 'assistant', content: null,
+    tool_calls: ['a', 'b'].map(id => ({ id, type: 'function', function: { name: 'read', arguments: '{}' } })),
+  };
+  const results = ['a', 'b'].map(id => ({
+    role: 'tool', tool_call_id: id, content: 'exact data\n'.repeat(500),
+  }));
+  for (const count of [0, 1, 2]) {
+    const required = [constraint, task, calls, ...results.slice(0, count)];
+    const input = [{ role: 'user', content: 'old' }, ...required];
+    const result = governMessages(input, { keepTurns: 1, maxTotalTokens: 100 });
+    assert.deepEqual(result.messages, required);
+    assert.deepEqual(result.dropped, [input[0]]);
+    assert.equal(result.budgetSatisfied, false);
+  }
+  const pending = [calls, results[0], { role: 'user', content: 'Continue.' }];
+  assert.deepEqual(governMessages(pending, { maxRecentTokens: 500, maxTotalTokens: 100 }).messages, pending);
+});
+
 test('governMessages: maxTotalTokens 硬预算三级兜底永不超限、静态前缀不动、工具链不拆散', () => {
   const input = makeToolHeavyConversation(20);
   const res = governMessages(input, { keepTurns: 10, maxRecentTokens: 6000, maxTotalTokens: 700 });

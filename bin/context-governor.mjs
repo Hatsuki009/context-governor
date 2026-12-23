@@ -44,7 +44,7 @@ const assembleUrl = args['no-assemble']
   : String(
     args['assemble-url']
     || process.env.CG_ASSEMBLE_URL
-    || 'http://127.0.0.1:3739/api/v1/organ/assemble_request',
+    || 'http://127.0.0.1:3737/api/v1/organ/assemble_request',
   );
 const assembleTimeoutMs = Number(args['assemble-timeout'] || process.env.CG_ASSEMBLE_TIMEOUT_MS || 800);
 const fidelityBudget = String(args['fidelity-budget'] || process.env.CG_FIDELITY_BUDGET || 'balanced');

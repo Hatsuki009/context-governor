@@ -197,7 +197,7 @@ export function pruneToolContent(content, opts = {}) {
  * 绝不删除消息，只改写 content，保证 assistant(tool_calls) 与 tool 链完整。
  * @template {{ role?: string, content?: any }} T
  * @param {T[]} messages
- * @param {{ marker?: string }} [opts]
+ * @param {{ marker?: string, protectedMessages?: ReadonlySet<T> }} [opts]
  * @returns {{ messages: T[], folded: number }}
  */
 export function foldDuplicateToolContents(messages, opts = {}) {
@@ -218,7 +218,7 @@ export function foldDuplicateToolContents(messages, opts = {}) {
       out[i] = m;
       continue;
     }
-    if (seen.has(normalized)) {
+    if (seen.has(normalized) && !opts.protectedMessages?.has(m)) {
       out[i] = /** @type {T} */ ({ ...m, content: marker });
       folded += 1;
     } else {
